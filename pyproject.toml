@@ -1,0 +1,16 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "uca"
+version = "0.1.0"
+description = "claude, agy, codex 세션을 한 화면에서 보는 대시보드"
+requires-python = ">=3.11"
+dependencies = ["textual>=8,<9"]
+
+[project.scripts]
+uca = "uca.__main__:main"
+
+[tool.setuptools.packages.find]
+include = ["uca*"]

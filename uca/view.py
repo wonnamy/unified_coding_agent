@@ -15,6 +15,9 @@ STATUS = {
     Status.UNKNOWN: ("알 수 없음", "dim"),
 }
 
+# 이름 색(blue, magenta)은 테마에 따라 보라나 빨강이 되므로 값으로 지정한다.
+TOOL_COLORS = {"claude": "#d97757", "agy": "#4285f4", "codex": "#b57edc"}
+
 
 COLUMNS = ("status", "tool", "project", "title", "age", "location")
 LABELS = ("상태", "도구", "프로젝트", "제목", "활동", "위치")

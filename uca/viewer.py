@@ -15,6 +15,7 @@ from rich.rule import Rule
 from rich.text import Text
 
 from .core import Message, history, transcript
+from .view import TOOL_COLORS
 from .core.model import mtime, one_line
 
 
@@ -48,7 +49,7 @@ def render(console: Console, title: str, cwd: str, tool: str, messages: list[Mes
     console.print(Text(_hint(tool, live), style="yellow"))
     speaker = previous = None
     for m in messages:
-        name, color = ("나", "cyan") if m.role == "user" else (tool, "green")
+        name, color = ("나", "cyan") if m.role == "user" else (tool, TOOL_COLORS.get(tool, "green"))
         if not (m.role == previous == "tool"):
             console.print()
         previous = m.role

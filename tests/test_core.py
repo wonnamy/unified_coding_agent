@@ -64,10 +64,36 @@ class ClaudeTest(TempDir):
         got = [s.status for s in claude.parse(entries, self.home)]
         self.assertEqual(
             got,
-            [Status.WORKING, Status.WORKING, Status.IDLE, Status.NEEDS_INPUT,
+            [Status.WORKING, Status.IDLE, Status.IDLE, Status.NEEDS_INPUT,
              Status.NEEDS_INPUT, Status.IDLE, Status.IDLE, Status.UNKNOWN],
         )
         self.assertEqual(claude.parse(entries, self.home)[3].detail, "permission prompt")
+
+    def test_busy_with_only_a_shell_left_is_idle(self):
+        write_json = lambda path, data: (path.parent.mkdir(parents=True, exist_ok=True), path.write_text(json.dumps(data)))
+        write_json(self.home / ".claude/sessions/10.json", {"sessionId": A, "status": "shell"})
+        write_json(self.home / ".claude/sessions/11.json", {"sessionId": B, "status": "busy"})
+        write_json(self.home / ".claude/sessions/12.json", {"sessionId": "stale", "status": "shell"})
+        entries = [
+            {"pid": pid, "sessionId": sid, "status": "busy", "state": "blocked", "kind": "background"}
+            for pid, sid in ((10, A), (11, B), (12, C), (13, NEW))
+        ]
+        got = [s.status for s in claude.parse(entries, self.home)]
+        self.assertEqual(got, [Status.IDLE, Status.WORKING, Status.WORKING, Status.WORKING])
+
+    def test_reads_which_conversation_a_background_session_was_forked_from(self):
+        roster = self.home / ".claude/daemon/roster.json"
+        roster.parent.mkdir(parents=True)
+        launch = lambda **kw: {"dispatch": {"launch": kw}}
+        roster.write_text(json.dumps({"workers": {
+            "b1": launch(mode="resume", fork=True, sessionId=f"/x/projects/p/{A}.jsonl"),
+            "c1": launch(mode="resume", fork=True, sessionId=B),
+            "d1": launch(mode="resume", fork=False, sessionId=C),
+            "e1": launch(mode="prompt"),
+        }}))
+        entries = [{"id": i} for i in ("b1", "c1", "d1", "e1", "f1")] + [{}]
+        got = [s.forked_from for s in claude.parse(entries, self.home)]
+        self.assertEqual(got, [A, B, None, None, None, None])
 
     def test_history_skips_internal_records_and_reads_past_a_huge_line(self):
         write_jsonl(
@@ -203,7 +229,9 @@ class FrameTest(unittest.TestCase):
 
 @unittest.skipUnless(shutil.which("tmux"), "tmux 필요")
 class LayoutTest(unittest.TestCase):
-    SOCKET = f"uca-layout-test-{os.getpid()}"
+    def setUp(self):
+        # 테스트마다 다른 서버를 쓴다. 같은 이름이면 종료 중인 서버에 접속할 수 있다.
+        self.SOCKET = f"uca-layout-test-{os.getpid()}-{self._testMethodName}"
 
     def tearDown(self):
         subprocess.run(["tmux", "-L", self.SOCKET, "kill-server"], capture_output=True)
@@ -214,6 +242,16 @@ class LayoutTest(unittest.TestCase):
 
     def active(self):
         return frame.ui(self.SOCKET, "display-message", "-p", "-t", "t", "#{pane_id}")
+
+    def test_shift_tab_switches_panes_and_tab_is_left_to_the_session(self):
+        frame.ui(self.SOCKET, "new-session", "-d", "-s", "t", "sleep 30")
+        for option in frame.OPTIONS:
+            frame.ui(self.SOCKET, *option)
+        lines = frame.ui(self.SOCKET, "list-keys", "-T", "root").splitlines()
+        keys = {parts[3]: " ".join(parts[4:]) for parts in map(str.split, lines)}
+        self.assertEqual(keys["BTab"], "select-pane -t :.+")
+        self.assertEqual(keys["M-i"], "send-keys BTab")
+        self.assertNotIn("Tab", keys)
 
     def test_alt_arrow_bindings_move_the_list(self):
         right = frame.ui(self.SOCKET, "new-session", "-d", "-s", "t", "-x", "140", "-y", "40", "-P", "-F", "#{pane_id}", "sleep 30")
@@ -248,7 +286,9 @@ class LayoutTest(unittest.TestCase):
 
 @unittest.skipUnless(shutil.which("tmux"), "tmux 필요")
 class OpenInTmuxTest(unittest.TestCase):
-    SOCKET = f"uca-test-{os.getpid()}"
+    def setUp(self):
+        # 테스트마다 다른 서버를 쓴다. 같은 이름이면 종료 중인 서버에 접속할 수 있다.
+        self.SOCKET = f"uca-test-{os.getpid()}-{self._testMethodName}"
 
     def tearDown(self):
         subprocess.run(["tmux", "-L", self.SOCKET, "kill-server"], capture_output=True)
@@ -263,6 +303,19 @@ class OpenInTmuxTest(unittest.TestCase):
             self.assertNotIn(".", first)
             time.sleep(0.3)
             self.assertEqual({p.session for p in tmux.list_panes(self.SOCKET)}, {first, second})
+
+    def test_starts_a_new_tool_and_reports_its_pane(self):
+        with tempfile.TemporaryDirectory(suffix=".v2") as folder:
+            with mock.patch.object(frame, "agents", return_value={"agy": "cat"}):
+                first = frame.start_in_tmux("agy", folder, self.SOCKET)
+                second = frame.start_in_tmux("agy", folder, self.SOCKET)
+            self.assertEqual(second.tmux.session, f"{first.tmux.session}-2")
+            self.assertNotEqual(first.key, second.key)
+            panes = {p.pane_id: p for p in tmux.list_panes(self.SOCKET)}
+            self.assertEqual(panes[first.tmux.pane_id], first.tmux)
+            self.assertEqual(first.pid, first.tmux.pane_pid)
+            where = frame.ui(self.SOCKET, "display-message", "-p", "-t", first.tmux.pane_id, "#{pane_current_path}")
+            self.assertEqual(where, os.path.realpath(folder))
 
 
 class CollectTest(unittest.TestCase):

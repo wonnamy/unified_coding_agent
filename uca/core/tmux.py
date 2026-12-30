@@ -10,7 +10,7 @@ from . import procs
 from .model import TmuxPane, clean
 
 VIEW_PREFIX = "_uca_view"  # 오른쪽 화면이 붙을 때 만드는 임시 세션
-_FORMAT = "#{pane_id}|#{pane_pid}|#{window_index}|#{pane_index}|#{session_name}"
+FORMAT = "#{pane_id}|#{pane_pid}|#{window_index}|#{pane_index}|#{session_name}"
 
 
 def command(socket: str | None = None) -> list[str]:
@@ -41,7 +41,7 @@ def _run(args: list[str], socket: str | None) -> subprocess.CompletedProcess:
 
 def list_panes(socket: str | None = None) -> list[TmuxPane]:
     try:
-        result = _run(["list-panes", "-a", "-F", _FORMAT], socket)
+        result = _run(["list-panes", "-a", "-F", FORMAT], socket)
     except FileNotFoundError:
         return []
     if result.returncode != 0:

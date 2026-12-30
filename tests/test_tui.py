@@ -1,10 +1,13 @@
+import os
+import tempfile
 import unittest
 
-from textual.widgets import OptionList
+from textual.widgets import Input, OptionList
 
+from uca import view
 from uca.core import Session, Snapshot, Status
 from uca.core.model import TmuxPane
-from uca.tui import SessionList
+from uca.tui import NewWindow, SessionList
 
 
 def session(name, status, title="제목", pid=None, pane=None, tool="claude"):
@@ -28,12 +31,22 @@ class SessionListTest(unittest.IsolatedAsyncioTestCase):
     def app(self, sessions):
         self.sessions, self.errors = sessions, []
         self.right, self.opened, self.alive = FakeRight(), [], set()
+        self.started = []
+
+        def start(tool, folder):
+            self.started.append((tool, folder))
+            new = session("new", Status.UNKNOWN, "(새 창)", pid=50, pane="%9", tool=tool)
+            new.session_id = None
+            return new
+
         return SessionList(
             lambda: Snapshot(list(self.sessions), list(self.errors)),
             self.right,
             lambda s: self.opened.append(s.session_id) or "work",
             interval=3600,
             alive_fn=lambda pid: pid in self.alive,
+            start_fn=start,
+            tools=["claude", "agy"],
         )
 
     async def settle(self, app, pilot, delay=0.4):
@@ -136,6 +149,8 @@ class SessionListTest(unittest.IsolatedAsyncioTestCase):
 
             self.errors = []
             await self.reload(app, pilot)
+            self.assertEqual(self.opened, [])  # 옮겨 간 사본이 있는지 한 번 더 본다.
+            await self.reload(app, pilot)
             self.assertEqual(self.opened, ["a"])
             await self.reload(app, pilot)
             self.assertEqual(self.opened, ["a"])
@@ -164,6 +179,33 @@ class SessionListTest(unittest.IsolatedAsyncioTestCase):
             await pilot.pause()
             self.assertEqual(self.right.focused, 1)
 
+    async def test_a_conversation_moved_to_background_under_a_new_id_is_not_reopened(self):
+        def fork(name):
+            copy = session(name, Status.IDLE, pid=20)
+            copy.background, copy.background_id, copy.forked_from = True, name, "a"
+            return copy
+
+        for late in (False, True):
+            app = self.app([session("a", Status.IDLE, pid=10), fork("earlier")])
+            self.alive = {10}
+            async with app.run_test(size=(40, 30)) as pilot:
+                with self.subTest(late=late):
+                    await self.settle(app, pilot)
+                    await pilot.press("o")
+                    # o 를 누르기 전부터 있던 사본은 옮겨 간 것으로 치지 않는다.
+                    await self.reload(app, pilot)
+                    self.assertEqual(len(app.pending), 1)
+
+                    self.alive = set()
+                    self.sessions = [fork("earlier")]
+                    if late:  # 원래 것이 사라진 뒤에 새 사본이 보이는 경우
+                        await self.reload(app, pilot)
+                    self.sessions = [fork("earlier"), fork("copy")]
+                    await self.reload(app, pilot)
+                    await self.reload(app, pilot)
+                    self.assertEqual((app.pending, self.opened), ({}, []))
+                    self.assertEqual(app.selected, fork("copy").key)
+
     async def test_open_can_be_cancelled(self):
         app = self.app([session("a", Status.IDLE, pid=10)])
         self.alive = {10}
@@ -172,8 +214,79 @@ class SessionListTest(unittest.IsolatedAsyncioTestCase):
             await pilot.press("o", "o")
             self.sessions, self.alive = [], set()
             await self.reload(app, pilot)
+            await self.reload(app, pilot)
             self.assertEqual(self.opened, [])
             self.assertEqual(self.right.shown[-1], None)
+
+    async def test_n_opens_a_new_window_and_moves_to_it(self):
+        with tempfile.TemporaryDirectory() as folder:
+            old = session("old", Status.IDLE, tool="agy")
+            old.cwd = folder
+            app = self.app([old])
+            self.alive = {50}
+            async with app.run_test(size=(36, 30)) as pilot:
+                await self.settle(app, pilot)
+                await pilot.press("n")
+                self.assertIsInstance(app.screen, NewWindow)
+                # 선택한 세션의 도구와 폴더가 기본값이다.
+                self.assertEqual(app.screen.query_one(Input).value, folder)
+                await self.reload(app, pilot)  # 창이 떠 있는 동안의 갱신
+                await pilot.press("down", "enter")
+                await self.settle(app, pilot)
+                self.assertEqual(self.started, [("claude", folder)])
+                self.assertEqual((self.right.focused, self.right.shown[-1]), (1, None))
+                self.assertEqual(list(app.sessions), ["claude:-:50", old.key])  # 수집 전에도 목록에 있다
+                self.assertEqual(app.selected, "claude:-:50")
+
+                # 수집에 잡히면 임시 항목을 바꿔 치우고 선택을 유지한다.
+                real = session("real", Status.IDLE, pid=51, pane="%9")
+                self.sessions = [old, real]
+                await self.reload(app, pilot)
+                self.assertEqual(list(app.sessions), [old.key, real.key])
+                self.assertEqual((app.selected, self.right.shown[-1]), (real.key, "real"))
+                self.assertEqual(app.query_one(OptionList).highlighted, 1)
+
+    async def test_new_window_that_ends_before_being_found_is_removed(self):
+        app = self.app([])
+        self.alive = {50}
+        async with app.run_test(size=(36, 30)) as pilot:
+            await self.settle(app, pilot)
+            await pilot.press("n")
+            self.assertEqual(app.screen.query_one(Input).value, os.getcwd())
+            await pilot.press("enter")
+            await self.settle(app, pilot)
+            self.assertEqual(len(app.sessions), 1)
+            self.alive = set()
+            await self.reload(app, pilot)
+            self.assertEqual(app.sessions, {})
+
+    async def test_new_window_needs_an_existing_folder_and_can_be_cancelled(self):
+        app = self.app([])
+        async with app.run_test(size=(24, 14)) as pilot:
+            await self.settle(app, pilot)
+            await pilot.press("n")
+            app.screen.query_one(Input).value = "/no/such/folder"
+            await pilot.press("enter")
+            await pilot.pause()
+            self.assertIsInstance(app.screen, NewWindow)
+            self.assertIn("폴더가 없습니다", self.messages(app)[-1])
+            await pilot.press("escape")
+            await pilot.pause()
+            self.assertNotIsInstance(app.screen, NewWindow)
+            self.assertEqual(self.started, [])
+
+    async def test_each_tool_has_its_own_color(self):
+        for size in ((40, 30), (120, 30)):
+            app = self.app([session(t, Status.IDLE, tool=t) for t in ("claude", "agy", "codex")])
+            async with app.run_test(size=size) as pilot:
+                await self.settle(app, pilot)
+                options = app.query_one(OptionList)
+                for row, tool in enumerate(("claude", "agy", "codex")):
+                    prompt = options.get_option_at_index(row).prompt
+                    colored = {prompt.plain[s.start:s.end].strip(): str(s.style) for s in prompt.spans}
+                    with self.subTest(size=size, tool=tool):
+                        self.assertEqual(colored.get(tool), view.TOOL_COLORS[tool])
+        self.assertEqual(len(set(view.TOOL_COLORS.values())), 3)
 
 
 if __name__ == "__main__":

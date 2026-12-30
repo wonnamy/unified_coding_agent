@@ -41,6 +41,7 @@ class Session:
     background: bool = False
     background_id: str | None = None
     tmux: TmuxPane | None = None
+    forked_from: str | None = None  # 백그라운드로 옮기며 ID 가 바뀐 경우의 원래 대화
 
     @property
     def key(self) -> str:

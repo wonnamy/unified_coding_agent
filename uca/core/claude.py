@@ -36,18 +36,47 @@ def _status(entry: dict) -> tuple[Status, str]:
     # state 는 "blocked" 로 나올 수 있다.
     if status == "waiting" or (status is None and state == "blocked"):
         return Status.NEEDS_INPUT, one_line(entry.get("waitingFor"))
-    if status in ("busy", "shell") or (status is None and state == "working"):
+    if status == "busy" or (status is None and state == "working"):
         return Status.WORKING, ""
-    if status == "idle":
+    if status in ("idle", "shell"):  # shell: 답변은 끝났고 백그라운드 셸만 떠 있다
         return Status.IDLE, ""
     if state in ("done", "failed", "stopped"):
         return Status.IDLE, state
     return Status.UNKNOWN, one_line(status or state)
 
 
+def _json(path: Path) -> dict:
+    try:
+        data = json.loads(path.read_text())
+    except (OSError, ValueError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def _only_shell(entry: dict, home: Path) -> bool:
+    """`claude agents --json` 은 셸만 남은 백그라운드 세션도 busy 로 알려 준다.
+
+    세션별 기록에는 shell 로 남는다. 문서화되지 않은 내부 파일이다.
+    """
+    record = _json(config_dir(home) / "sessions" / f"{entry.get('pid')}.json")
+    return record.get("status") == "shell" and record.get("sessionId") == entry.get("sessionId")
+
+
+def _forked_from(entry: dict, roster: dict) -> str | None:
+    """백그라운드로 옮기며 새 ID 가 생긴 대화의 원래 ID. 데몬의 내부 기록에서 읽는다."""
+    try:
+        launch = roster["workers"][entry["id"]]["dispatch"]["launch"]
+        return Path(launch["sessionId"]).stem if launch["fork"] else None  # ID 또는 기록 파일 경로
+    except (KeyError, TypeError):
+        return None
+
+
 def parse(entries: list[dict], home: Path) -> list[Session]:
     sessions = []
+    roster = _json(config_dir(home) / "daemon" / "roster.json")
     for e in entries:
+        if e.get("status") == "busy" and _only_shell(e, home):
+            e = {**e, "status": "shell"}
         status, detail = _status(e)
         path = transcript_path(e.get("sessionId"), home)
         started = e.get("startedAt")
@@ -63,6 +92,7 @@ def parse(entries: list[dict], home: Path) -> list[Session]:
                 last_activity=(mtime(path) if path else None) or (started / 1000 if started else None),
                 background=e.get("kind") == "background",
                 background_id=e.get("id"),
+                forked_from=_forked_from(e, roster),
             )
         )
     return sessions

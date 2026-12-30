@@ -9,11 +9,13 @@ from __future__ import annotations
 import itertools
 import os
 import shlex
+import shutil
 import subprocess
 import sys
 
 from . import view
-from .core import Session, tmux
+from .core import Session, Status, claude, tmux
+from .core.model import TmuxPane
 
 UI_SESSION = "uca"
 _SELF = [sys.executable, "-P", "-m", "uca"]  # -P: 현재 폴더의 모듈을 읽지 않는다
@@ -48,8 +50,9 @@ OPTIONS = [
     ("set-option", "-as", "terminal-features", ",*:RGB"),
     ("set-option", "-s", "extended-keys", "on"),
     ("set-option", "-g", "focus-events", "on"),
-    ("bind-key", "-n", "Tab", "select-pane", "-t", ":.+"),
-    ("bind-key", "-n", "M-i", "send-keys", "Tab"),  # 세션에 Tab 을 보낼 때
+    # BTab 은 Shift+Tab. Ctrl+Tab 은 GNOME 터미널이 Tab 과 똑같이 보내서 쓸 수 없다.
+    ("bind-key", "-n", "BTab", "select-pane", "-t", ":.+"),
+    ("bind-key", "-n", "M-i", "send-keys", "BTab"),  # 세션에 Shift+Tab 을 보낼 때
 ]
 
 
@@ -175,24 +178,43 @@ class RightPane:
         return current != "sleep"
 
 
-def open_in_tmux(session: Session, target_socket: str | None = None) -> str:
-    """대화를 사용자의 tmux 서버에 새 세션으로 연다. 세션 이름을 돌려준다."""
-    agent = view.agent_command(session)
-    if not agent:
-        raise ValueError("다시 여는 방법을 모르는 세션입니다")
-    base = tmux.command(target_socket)
+def agents() -> dict[str, str]:
+    """새 창에서 띄울 수 있는 도구와 실행 파일."""
+    found = {"claude": claude.binary(), "agy": shutil.which("agy"), "codex": shutil.which("codex")}
+    return {tool: path for tool, path in found.items() if path}
+
+
+def _new_session(command: list[str], cwd: str, stem: str, target_socket: str | None) -> TmuxPane:
+    """command 를 사용자의 tmux 서버에 새 세션으로 띄운다."""
     taken = {p.session for p in tmux.list_panes(target_socket)}
-    name = stem = view.tmux_name(session)
+    name = stem
     for number in itertools.count(2):
         if name not in taken:
             break
         name = f"{stem}-{number}"
     # 실행에 실패하면 창이 바로 사라지지 않고 오류를 볼 수 있게 한다.
-    script = f"{shlex.join(agent)} || {{ echo; echo '실행에 실패했습니다. Enter 로 닫기'; read _; }}"
+    script = f"{shlex.join(command)} || {{ echo; echo '실행에 실패했습니다. Enter 로 닫기'; read _; }}"
     result = subprocess.run(
-        [*base, "new-session", "-d", "-s", name, "-c", session.cwd, script],
-        env=_env(), capture_output=True, text=True, timeout=10,
+        [*tmux.command(target_socket), "new-session", "-d", "-P", "-F", tmux.FORMAT,
+         "-s", name, "-c", cwd, script],
+        env=_env(), capture_output=True, text=True, errors="replace", timeout=10,
     )
     if result.returncode != 0:
         raise RuntimeError(result.stderr.strip() or "tmux new-session 실패")
-    return name
+    return tmux.parse_panes(result.stdout)[0]
+
+
+def open_in_tmux(session: Session, target_socket: str | None = None) -> str:
+    """대화를 사용자의 tmux 서버에 새 세션으로 연다. 세션 이름을 돌려준다."""
+    agent = view.agent_command(session)
+    if not agent:
+        raise ValueError("다시 여는 방법을 모르는 세션입니다")
+    return _new_session(agent, session.cwd, view.tmux_name(session), target_socket).session
+
+
+def start_in_tmux(tool: str, cwd: str, target_socket: str | None = None) -> Session:
+    """cwd 에서 tool 을 새로 띄운다. 수집에 잡히기 전까지 목록에 둘 임시 항목을 돌려준다."""
+    session = Session(tool, None, None, cwd, "(새 창)", Status.UNKNOWN)
+    session.tmux = _new_session([agents()[tool]], cwd, view.tmux_name(session), target_socket)
+    session.pid = session.tmux.pane_pid
+    return session

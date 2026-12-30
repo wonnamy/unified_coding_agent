@@ -22,8 +22,9 @@ def _print_table(snapshot) -> None:
         table.add_column(label, width=width, overflow="ellipsis", no_wrap=True)
     for s in snapshot.sessions:
         label, style = view.STATUS[s.status]
-        values = (s.tool, view.project(s), s.title, view.age(s.last_activity), view.location(s))
-        table.add_row(Text(label, style=style), *map(Text, values))
+        values = (view.project(s), s.title, view.age(s.last_activity), view.location(s))
+        tool = Text(s.tool, style=view.TOOL_COLORS.get(s.tool, ""))
+        table.add_row(Text(label, style=style), tool, *map(Text, values))
     console.print(table)
 
 
@@ -75,6 +76,8 @@ def main() -> int:
             lambda: collect(args.tmux_socket),
             frame.RightPane(args.ui_socket, args.list_pane, args.tmux_socket),
             lambda s: frame.open_in_tmux(s, args.tmux_socket),
+            start_fn=lambda tool, cwd: frame.start_in_tmux(tool, cwd, args.tmux_socket),
+            tools=list(frame.agents()),
             interval=args.interval,
         ).run()
         return 0

@@ -260,6 +260,26 @@ class SessionListTest(unittest.IsolatedAsyncioTestCase):
             await self.reload(app, pilot)
             self.assertEqual(app.sessions, {})
 
+    async def test_folder_field_shows_the_end_of_the_path_and_can_be_typed_over(self):
+        old = session("old", Status.IDLE)
+        old.cwd = "/" + "long_folder_name/" * 6 + "last"
+        app = self.app([old])
+        async with app.run_test(size=(40, 30)) as pilot:
+            await self.settle(app, pilot)
+            await pilot.press("n")
+            await pilot.pause()
+            field = app.screen.query_one(Input)
+            self.assertGreater(field.scroll_offset.x, 0)  # 경로의 끝이 보인다
+            self.assertEqual(field.selected_text, old.cwd)
+            await pilot.press("right", "/", "x")
+            self.assertEqual(field.value, old.cwd + "/x")
+
+            await pilot.press("escape", "n")
+            await pilot.pause()
+            field = app.screen.query_one(Input)
+            await pilot.press("/", "t", "m", "p")  # 선택된 경로를 바로 덮어쓴다
+            self.assertEqual(field.value, "/tmp")
+
     async def test_new_window_needs_an_existing_folder_and_can_be_cancelled(self):
         app = self.app([])
         async with app.run_test(size=(24, 14)) as pilot:

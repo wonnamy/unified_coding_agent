@@ -56,15 +56,23 @@ class NewWindow(ModalScreen):
         with Vertical():
             yield Static("새 창  ↑↓ 도구", markup=False)
             yield OptionList(*(Option(Text(t, style=view.TOOL_COLORS.get(t, ""))) for t in self.tools))
-            yield Static("폴더", markup=False)
-            yield Input(self.folder, select_on_focus=False)
+            folder = Input(self.folder)
+            folder.border_title = "폴더"
+            yield folder
             yield Static("Enter 열기  Esc 취소", markup=False)
 
     def on_mount(self) -> None:
         tools = self.query_one(OptionList)
         tools.can_focus = False
         tools.highlighted = self.tools.index(self.tool)
-        self.query_one(Input).focus()
+        folder = self.query_one(Input)
+        folder.focus()  # 전체가 선택되어, 바로 치면 새 경로가 되고 → 를 누르면 이어 쓴다.
+        self.call_after_refresh(self._show_path_end, folder)
+
+    def _show_path_end(self, folder: Input) -> None:
+        # 크기가 정해지기 전에는 스크롤되지 않아, 긴 경로는 커서가 화면 밖에 남는다.
+        folder.action_end()
+        folder.select_all()
 
     def action_move(self, step: int) -> None:
         tools = self.query_one(OptionList)
@@ -94,7 +102,7 @@ class SessionList(App):
     NewWindow { align: center middle; }
     NewWindow > Vertical { height: auto; border: round $accent; padding: 0 1; background: $surface; }
     NewWindow OptionList { height: auto; background: $surface; }
-    NewWindow Input { height: 1; border: none; padding: 0; }
+    NewWindow Input { padding: 0 1; }
     """
     BINDINGS = [
         ("q", "quit", "종료"),

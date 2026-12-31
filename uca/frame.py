@@ -13,7 +13,7 @@ import shutil
 import subprocess
 import sys
 
-from . import view
+from . import prompt, view
 from .core import Session, Status, claude, tmux
 from .core.model import TmuxPane
 
@@ -83,6 +83,15 @@ def layout_bindings(list_pane: str, right_pane: str) -> list[tuple[str, ...]]:
     return bindings
 
 
+def rename_binding(list_pane: str) -> tuple[str, ...]:
+    """F2: 세션에 입력하는 중에도 목록의 이름 바꾸기를 연다. 끝나면 돌아오도록 표시해 둔다."""
+    return (
+        "bind-key", "-n", "F2", "if-shell", "-F", f"#{{==:#{{pane_id}},{list_pane}}}",
+        "send-keys F2",
+        f"set-option -g @uca_back 1 ; send-keys -t {list_pane} F2 ; select-pane -t {list_pane}",
+    )
+
+
 def launch(list_args: list[str], ui_socket: str, columns: int, lines: int) -> None:
     """화면 틀을 만들고(이미 있으면 그대로) 접속한다. 돌아오지 않는다."""
     exists = subprocess.run(
@@ -104,7 +113,7 @@ def launch(list_args: list[str], ui_socket: str, columns: int, lines: int) -> No
         left = ui(ui_socket, "split-window", "-h", "-b", "-l", LIST_WIDTH, "-t", right,
                   "-P", "-F", "#{pane_id}", script)
         ui(ui_socket, "set-hook", "-g", "window-resized", f"resize-pane -t {left} -x {LIST_WIDTH}")
-        for binding in layout_bindings(left, right):
+        for binding in [*layout_bindings(left, right), rename_binding(left)]:
             ui(ui_socket, *binding)
         # 세션에 입력하는 중에도 마크다운 보기를 바꿀 수 있게 목록으로 넘긴다.
         ui(ui_socket, "bind-key", "-n", "M-m", "send-keys", "-t", left, "m")
@@ -171,6 +180,22 @@ class RightPane:
 
     def focus(self) -> None:
         ui(self.ui_socket, "select-pane", "-t", self.pane_id)
+
+    def rename(self, session: Session, name: str) -> None:
+        if session.tmux:
+            prompt.rename(self.target_socket, session.tmux.pane_id, session.tool, name)
+            return
+        # 백그라운드 세션은 오른쪽 pane 에서 도는 claude attach 에 친다. 뜰 때까지 기다린다.
+        target = ("attach", session.background_id)
+        prompt.rename(self.ui_socket, self.pane_id, session.tool, name, wait=10,
+                      ready=lambda: self._target == target)
+
+    def take_back(self) -> bool:
+        """F2 를 세션 화면에서 눌렀으면 True. 한 번 읽으면 지워진다."""
+        back = ui(self.ui_socket, "show-options", "-gqv", "@uca_back", check=False) == "1"
+        if back:
+            ui(self.ui_socket, "set-option", "-gu", "@uca_back", check=False)
+        return back
 
     def _running(self) -> bool:
         current = ui(self.ui_socket, "display-message", "-p", "-t", self.pane_id,

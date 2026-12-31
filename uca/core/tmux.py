@@ -29,7 +29,7 @@ def parse_panes(output: str) -> list[TmuxPane]:
     return panes
 
 
-def _run(args: list[str], socket: str | None) -> subprocess.CompletedProcess:
+def run(args: list[str], socket: str | None) -> subprocess.CompletedProcess:
     # $TMUX 가 있으면 tmux 는 그 서버에 접속한다. 대시보드의 목록은 화면 틀 서버 안에서 돌기
     # 때문에, 지우지 않으면 사용자의 세션 대신 화면 틀을 조회하게 된다.
     env = {k: v for k, v in os.environ.items() if k not in ("TMUX", "TMUX_PANE")}
@@ -41,7 +41,7 @@ def _run(args: list[str], socket: str | None) -> subprocess.CompletedProcess:
 
 def list_panes(socket: str | None = None) -> list[TmuxPane]:
     try:
-        result = _run(["list-panes", "-a", "-F", FORMAT], socket)
+        result = run(["list-panes", "-a", "-F", FORMAT], socket)
     except FileNotFoundError:
         return []
     if result.returncode != 0:

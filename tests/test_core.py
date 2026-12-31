@@ -253,6 +253,19 @@ class LayoutTest(unittest.TestCase):
         self.assertEqual(keys["M-i"], "send-keys BTab")
         self.assertNotIn("Tab", keys)
 
+    def test_f2_goes_to_the_list_and_remembers_to_come_back(self):
+        right = frame.ui(self.SOCKET, "new-session", "-d", "-s", "t", "-P", "-F", "#{pane_id}", "sleep 30")
+        left = frame.ui(self.SOCKET, "split-window", "-h", "-b", "-t", right, "-P", "-F", "#{pane_id}", "sleep 30")
+        binding = frame.rename_binding(left)
+        frame.ui(self.SOCKET, *binding)
+        pane = frame.RightPane(self.SOCKET, right)
+        for focused, back in ((right, True), (left, False)):
+            frame.ui(self.SOCKET, "select-pane", "-t", focused)
+            frame.ui(self.SOCKET, *binding[3:])
+            self.assertEqual(self.active(), left)
+            self.assertEqual(pane.take_back(), back)
+            self.assertFalse(pane.take_back())
+
     def test_alt_arrow_bindings_move_the_list(self):
         right = frame.ui(self.SOCKET, "new-session", "-d", "-s", "t", "-x", "140", "-y", "40", "-P", "-F", "#{pane_id}", "sleep 30")
         left = frame.ui(self.SOCKET, "split-window", "-h", "-b", "-l", "44", "-t", right, "-P", "-F", "#{pane_id}", "sleep 30")

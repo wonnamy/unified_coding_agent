@@ -15,6 +15,10 @@ from textual.widgets.option_list import Option
 
 from . import view
 from .core import Session, Snapshot, Status
+from .core.model import one_line
+
+
+_PLACEHOLDERS = {"(새 창)", "(새 대화)", "(열린 대화 없음)", "(codex)"}  # 제목이 아직 없을 때
 
 
 def _alive(pid: int) -> bool:
@@ -23,6 +27,12 @@ def _alive(pid: int) -> bool:
 
 def _identity(session: Session) -> tuple[str, str | None]:
     return session.tool, session.session_id
+
+
+def _show_end(field: Input) -> None:
+    """전체를 선택한 채 끝이 보이게 한다. 크기가 정해지기 전에는 스크롤되지 않는다."""
+    field.action_end()
+    field.select_all()
 
 
 def _continues(session: Session, identity: tuple) -> bool:
@@ -67,12 +77,7 @@ class NewWindow(ModalScreen):
         tools.highlighted = self.tools.index(self.tool)
         folder = self.query_one(Input)
         folder.focus()  # 전체가 선택되어, 바로 치면 새 경로가 되고 → 를 누르면 이어 쓴다.
-        self.call_after_refresh(self._show_path_end, folder)
-
-    def _show_path_end(self, folder: Input) -> None:
-        # 크기가 정해지기 전에는 스크롤되지 않아, 긴 경로는 커서가 화면 밖에 남는다.
-        folder.action_end()
-        folder.select_all()
+        self.call_after_refresh(_show_end, folder)
 
     def action_move(self, step: int) -> None:
         tools = self.query_one(OptionList)
@@ -93,27 +98,52 @@ class NewWindow(ModalScreen):
         self.dismiss((self.tools[self.query_one(OptionList).highlighted], folder))
 
 
+class Rename(ModalScreen):
+    """세션의 새 이름을 받는다. 결과는 이름, 취소하거나 비우면 None."""
+
+    BINDINGS = [("escape", "dismiss(None)", "취소")]
+
+    def __init__(self, current: str):
+        super().__init__()
+        self.current = current
+
+    def compose(self) -> ComposeResult:
+        with Vertical():
+            yield Static("이름 바꾸기", markup=False)
+            yield Input(self.current)
+            yield Static("Enter 바꾸기  Esc 취소", markup=False)
+
+    def on_mount(self) -> None:
+        field = self.query_one(Input)
+        field.focus()
+        self.call_after_refresh(_show_end, field)
+
+    def on_input_submitted(self, event: Input.Submitted) -> None:
+        self.dismiss(one_line(event.value) or None)
+
+
 class SessionList(App):
     CSS = """
     #summary { height: auto; padding: 0 1; }
     #help { height: auto; padding: 0 1; color: $text-muted; }
     OptionList { height: 1fr; border: none; padding: 0; text-wrap: nowrap; text-overflow: ellipsis; }
     Toast { width: 1fr; max-width: 100%; }
-    NewWindow { align: center middle; }
-    NewWindow > Vertical { height: auto; border: round $accent; padding: 0 1; background: $surface; }
+    NewWindow, Rename { align: center middle; }
+    NewWindow > Vertical, Rename > Vertical { height: auto; border: round $accent; padding: 0 1; background: $surface; }
     NewWindow OptionList { height: auto; background: $surface; }
-    NewWindow Input { padding: 0 1; }
+    NewWindow Input, Rename Input { padding: 0 1; }
     """
     BINDINGS = [
         ("q", "quit", "종료"),
         ("r", "reload", "새로고침"),
         ("n", "new", "새 창"),
+        ("f2", "rename", "이름 바꾸기"),
         ("o", "open", "tmux로 열기"),
         ("m", "markdown", "마크다운 보기"),
     ]
     HELP = (
         "↑↓ 선택  Enter 입력  Shift+Tab 전환", "Alt+m 마크다운  Alt+방향키 배치",
-        "n 새 창  o 옮기기  r 새로고침", "q 종료  ▣ 입력",
+        "n 새 창  o 옮기기  r 새로고침", "F2 이름  q 종료  ▣ 입력",
     )
     WIDE = 80  # 이 폭부터 세션을 한 줄로 보여준다
 
@@ -356,6 +386,58 @@ class SessionList(App):
         except Exception as e:
             self._say(f"오른쪽 화면으로 가지 못했습니다: {e}", "error")
         self.action_reload()
+
+    # ---- 이름 바꾸기 ----
+
+    def action_rename(self) -> None:
+        back = self.right.take_back()  # 세션 화면에서 눌렀으면 끝난 뒤 돌아간다
+        if isinstance(self.screen, ModalScreen):
+            return
+        session = self.sessions.get(self.selected or "")
+        problem = self._why_not_rename(session) if session else "바꿀 세션이 없습니다."
+        if problem:
+            self._say(problem, "warning")
+            if back:
+                self.right.focus()
+            return
+        current = "" if session.title in _PLACEHOLDERS else session.title
+        self.push_screen(Rename(current), lambda name: self._rename(session, current, name, back))
+
+    def _why_not_rename(self, session: Session) -> str | None:
+        if session.tool not in ("claude", "agy"):
+            return f"{session.tool} 는 아직 이름 바꾸기를 지원하지 않습니다."
+        if not view.typable(session):
+            return "입력할 수 없는 세션입니다. 원래 창에서 /rename 하거나, o 로 옮긴 뒤 F2 를 누르세요."
+        if session.status == Status.NEEDS_INPUT:
+            return "답을 기다리는 중입니다. 먼저 답해 주세요."
+        if session.tmux and any(
+            s.key != session.key and s.tmux and s.tmux.pane_id == session.tmux.pane_id
+            for s in self.sessions.values()
+        ):
+            return "이 창에는 대화가 여러 개라 어느 것이 바뀔지 모릅니다. 세션에서 /rename 하세요."
+        return None
+
+    def _rename(self, session: Session, current: str, name: str | None, back: bool) -> None:
+        if not name or name == current:
+            if back:
+                self.right.focus()
+            return
+        if not session.tmux:  # 백그라운드 세션은 오른쪽에 띄운 화면에 친다
+            self.selected, self.markdown = session.key, False
+            self._show()
+        self._send_rename(session, name, back)
+
+    @work(thread=True)
+    def _send_rename(self, session: Session, name: str, back: bool) -> None:
+        try:
+            self.right.rename(session, name)
+        except Exception as e:
+            self.call_from_thread(self._say, f"이름을 바꾸지 못했습니다: {e}", "warning")
+        else:
+            self.call_from_thread(self._say, f"이름을 바꿨습니다: {name}")
+            self.call_from_thread(self.action_reload)
+        if back:
+            self.call_from_thread(self.right.focus)
 
     # ---- tmux 로 옮기기 ----
 

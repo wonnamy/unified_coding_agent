@@ -38,6 +38,7 @@ ln -s "$PWD/.venv/bin/uca" ~/.local/bin/uca
 | Alt+↑ / Alt+↓ | 상하 배치, 목록을 위 / 아래에 |
 | m (목록) 또는 Alt+m | ▣ 세션을 마크다운 보기 ↔ 실제 화면 |
 | n | 새 창 열기 (도구와 폴더 선택) |
+| F2 | 선택한 세션의 이름 바꾸기 (세션에 입력하는 중에도 동작) |
 | o | 읽기 전용 대화를 옮겨오기 |
 | r | 바로 새로고침 (평소에는 2초마다) |
 | q | 종료 (목록에 있을 때). 세션들은 계속 실행됨 |
@@ -77,6 +78,17 @@ ln -s "$PWD/.venv/bin/uca" ~/.local/bin/uca
 tmux new -s 이름 -c 프로젝트폴더 claude
 ```
 
+## 이름 바꾸기
+
+`F2` 를 누르고 새 이름을 적으면, uca 가 그 세션의 입력창에 `/rename 이름` 을 대신 칩니다. 이름이 claude · agy 자체에
+저장되므로 `--resume` 목록에도 같은 이름이 보입니다. 작업 중인 세션도 바꿀 수 있습니다.
+
+다음 경우에는 보내지 않고 이유를 알려줍니다.
+
+- 입력창에 쓰던 글이 있거나, 승인창 · 질문창이 떠 있음
+- ▣ 가 아닌 세션 (원래 창에서 `/rename` 하거나 `o` 로 옮긴 뒤 `F2`)
+- codex, 또는 한 창에 대화가 여러 개 열린 agy
+
 ## 상태
 
 | 표시 | 의미 |
@@ -112,6 +124,7 @@ Linux 전용이며, 이 머신의 세션만 보입니다.
 - `uca/tui.py` — 세션 목록
 - `uca/frame.py` — tmux 로 만드는 좌우/상하 화면 (전용 서버 `uca-ui`)
 - `uca/viewer.py` — tmux 밖 세션의 기록 보기
+- `uca/prompt.py` — 세션 입력창에 `/rename` 치기 (claude 2.1.358, agy 1.6.7 화면에서 확인)
 
 ```bash
 .venv/bin/python -m unittest discover -s tests -t .

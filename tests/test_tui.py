@@ -2,6 +2,7 @@ import os
 import tempfile
 import unittest
 
+from textual.screen import ModalScreen
 from textual.widgets import Input, OptionList
 
 from uca import view
@@ -18,6 +19,7 @@ def session(name, status, title="제목", pid=None, pane=None, tool="claude"):
 class FakeRight:
     def __init__(self):
         self.shown, self.focused, self.markdown = [], 0, []
+        self.renamed, self.back = [], False
 
     def show(self, session, markdown=False):
         self.shown.append(session.session_id if session else None)
@@ -25,6 +27,13 @@ class FakeRight:
 
     def focus(self):
         self.focused += 1
+
+    def rename(self, session, name):
+        self.renamed.append((session.session_id, name))
+
+    def take_back(self):
+        back, self.back = self.back, False
+        return back
 
 
 class SessionListTest(unittest.IsolatedAsyncioTestCase):
@@ -294,6 +303,45 @@ class SessionListTest(unittest.IsolatedAsyncioTestCase):
             await pilot.pause()
             self.assertNotIsInstance(app.screen, NewWindow)
             self.assertEqual(self.started, [])
+
+    async def test_f2_renames_the_selected_session(self):
+        app = self.app([session("one", Status.WORKING, "옛 이름", pane="%1")])
+        async with app.run_test(size=(40, 30)) as pilot:
+            await self.settle(app, pilot)
+            await pilot.press("f2")
+            await self.settle(app, pilot)
+            self.assertEqual(app.screen.query_one(Input).value, "옛 이름")
+            await pilot.press(*"new", "enter")  # 전체가 선택돼 있어 바로 치면 바뀐다
+            await self.settle(app, pilot)
+            self.assertEqual(self.right.renamed, [("one", "new")])
+            self.assertEqual(self.right.focused, 0)
+
+            # 그대로 두거나 취소하면 보내지 않는다. 세션 화면에서 눌렀으면 돌아간다.
+            await pilot.press("f2", "enter")
+            await self.settle(app, pilot)
+            self.right.back = True
+            await pilot.press("f2", "escape")
+            await self.settle(app, pilot)
+            self.assertEqual(self.right.renamed, [("one", "new")])
+            self.assertEqual(self.right.focused, 1)
+
+    async def test_f2_refuses_sessions_it_must_not_type_into(self):
+        app = self.app([
+            session("asking", Status.NEEDS_INPUT, pane="%1"),
+            session("elsewhere", Status.IDLE),
+            session("other", Status.IDLE, pane="%2", tool="codex"),
+            session("first", Status.IDLE, pane="%3", tool="agy"),
+            session("second", Status.IDLE, pane="%3", tool="agy"),
+        ])
+        async with app.run_test(size=(40, 30)) as pilot:
+            await self.settle(app, pilot)
+            for _ in range(5):
+                await pilot.press("f2")
+                await self.settle(app, pilot, 0.05)
+                self.assertNotIsInstance(app.screen, ModalScreen)
+                await pilot.press("down")
+            self.assertEqual(len(self.messages(app)), 5)
+            self.assertEqual(self.right.renamed, [])
 
     async def test_each_tool_has_its_own_color(self):
         for size in ((40, 30), (120, 30)):
